@@ -6,6 +6,15 @@ import matplotlib.pyplot as plt
 import streamlit as st
 from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import mean_squared_error, mean_absolute_error
+import zipfile
+import tempfile
+
+try:
+    from tensorflow.keras.models import Sequential
+    from tensorflow.keras.layers import Input, LSTM, GRU, Dense, Dropout
+    TF_AVAILABLE = True
+except ImportError:
+    TF_AVAILABLE = False
 
 try:
     from tensorflow.keras.models import load_model
@@ -221,20 +230,57 @@ class CompatGRU(GRU):
         kwargs.pop("time_major", None)
         super().__init__(*args, **kwargs)
 
+def build_lstm_model(lookback=LOOKBACK):
+    return Sequential([
+        Input(shape=(lookback, 1)),
+        LSTM(64, return_sequences=True),
+        Dropout(0.2),
+        LSTM(32),
+        Dropout(0.2),
+        Dense(16, activation="relu"),
+        Dense(1)
+    ])
+
+
+def build_gru_model(lookback=LOOKBACK):
+    return Sequential([
+        Input(shape=(lookback, 1)),
+        GRU(64, return_sequences=True),
+        Dropout(0.2),
+        GRU(32),
+        Dropout(0.2),
+        Dense(16, activation="relu"),
+        Dense(1)
+    ])
+
+
+def load_weights_from_keras_archive(model, keras_path):
+    """Extracts model.weights.h5 from a .keras zip archive and loads weights cleanly."""
+    with zipfile.ZipFile(keras_path, "r") as zf:
+        weight_files = [f for f in zf.namelist() if f.endswith(".weights.h5")]
+        if not weight_files:
+            raise FileNotFoundError(f"No .weights.h5 found inside {keras_path}")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            extracted_path = zf.extract(weight_files[0], tmpdir)
+            model.load_weights(extracted_path)
+    return model
+
+
 @st.cache_resource
 def load_trained_artifacts():
     lstm_model = None
     gru_model = None
     scaler = None
-    custom_objs = {"LSTM": CompatLSTM, "GRU": CompatGRU}
 
     if TF_AVAILABLE:
         if os.path.exists(LSTM_MODEL_PATH):
-            lstm_model = load_model(LSTM_MODEL_PATH, custom_objects=custom_objs, compile=False)
+            lstm_model = load_weights_from_keras_archive(build_lstm_model(), LSTM_MODEL_PATH)
         if os.path.exists(GRU_MODEL_PATH):
-            gru_model = load_model(GRU_MODEL_PATH, custom_objects=custom_objs, compile=False)
+            gru_model = load_weights_from_keras_archive(build_gru_model(), GRU_MODEL_PATH)
+
     if os.path.exists(SCALER_PATH):
         scaler = joblib.load(SCALER_PATH)
+
     return lstm_model, gru_model, scaler
 
 def create_sequences(data, lookback=LOOKBACK):
