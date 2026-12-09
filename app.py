@@ -8,6 +8,7 @@ from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import mean_squared_error, mean_absolute_error
 import zipfile
 import tempfile
+import h5py
 import json
 from tensorflow.keras.models import model_from_json
 
@@ -257,17 +258,14 @@ def build_gru_model(lookback=LOOKBACK):
 def sanitize_keras2_config(obj):
     """Recursively cleans Keras 2 config keys so Keras 3 can deserialize cleanly."""
     if isinstance(obj, dict):
-        # Convert Keras 2 batch_input_shape -> batch_shape
         if "batch_input_shape" in obj and "batch_shape" not in obj:
             obj["batch_shape"] = obj.pop("batch_input_shape")
         else:
             obj.pop("batch_input_shape", None)
 
-        # Remove removed Keras 2 RNN arguments
         obj.pop("time_major", None)
         obj.pop("zero_output_for_mask", None)
 
-        # Simplify DTypePolicy dicts to plain string (e.g., "float32")
         if isinstance(obj.get("dtype"), dict):
             obj["dtype"] = obj["dtype"].get("config", {}).get("name", "float32")
 
@@ -276,12 +274,28 @@ def sanitize_keras2_config(obj):
         return [sanitize_keras2_config(item) for item in obj]
     return obj
 
+def _collect_h5_datasets(h5_group):
+    """Extracts all numpy arrays from an HDF5 group in deterministic order."""
+    arrays = []
+    for key in h5_group.keys():
+        item = h5_group[key]
+        if isinstance(item, h5py.Dataset):
+            arrays.append(item[()])
+        elif isinstance(item, h5py.Group):
+            arrays.extend(_collect_h5_datasets(item))
+    return arrays
+
 def load_compat_keras_model(keras_path):
-    """Loads a Keras 2 .keras zip archive inside Keras 3 without config/name mismatches."""
+    """Loads a Keras 2 .keras zip archive in Keras 3 by mapping weights directly via h5py."""
     with zipfile.ZipFile(keras_path, "r") as zf:
         config_data = json.loads(zf.read("config.json").decode("utf-8"))
         cleaned_config = sanitize_keras2_config(config_data)
         model = model_from_json(json.dumps(cleaned_config))
+
+        # Build model weights so shapes are initialized
+        input_shape = model.input_shape
+        if input_shape and len(input_shape) == 3:
+            model(np.zeros((1, input_shape[1], input_shape[2]), dtype=np.float32))
 
         weight_files = [f for f in zf.namelist() if f.endswith(".weights.h5")]
         if not weight_files:
@@ -289,7 +303,25 @@ def load_compat_keras_model(keras_path):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             extracted_weights = zf.extract(weight_files[0], tmpdir)
-            model.load_weights(extracted_weights)
+            with h5py.File(extracted_weights, "r") as f:
+                layer_names = f.attrs.get("layer_names", None)
+                if layer_names is not None:
+                    # Keras 2 HDF5 layout: top-level groups listed in layer_names
+                    for raw_name in layer_names:
+                        name = raw_name.decode("utf-8") if isinstance(raw_name, bytes) else raw_name
+                        if name in f:
+                            arrays = _collect_h5_datasets(f[name])
+                            if arrays:
+                                model.get_layer(name).set_weights(arrays)
+                else:
+                    # Keras 3 HDF5 layout fallback: assign all weight arrays in order
+                    all_arrays = _collect_h5_datasets(f)
+                    idx = 0
+                    for layer in model.layers:
+                        n_weights = len(layer.get_weights())
+                        if n_weights > 0:
+                            layer.set_weights(all_arrays[idx:idx + n_weights])
+                            idx += n_weights
 
     return model
 
