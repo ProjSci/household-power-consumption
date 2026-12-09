@@ -354,11 +354,11 @@ def create_sequences(data, lookback=LOOKBACK):
     return np.array(X), np.array(y)
 
 def run_inference(model, X, batch_size=256):
-    """Runs forward-pass inference without Keras Trainer.predict()."""
+    """Runs forward-pass inference using standard NumPy float32 batches."""
     preds = []
     for i in range(0, len(X), batch_size):
-        batch = tf.convert_to_tensor(X[i:i + batch_size], dtype=tf.float32)
-        out = model(batch, training=False).numpy()
+        batch = np.asarray(X[i:i + batch_size], dtype=np.float32)
+        out = np.asarray(model(batch, training=False))
         preds.append(out)
     return np.vstack(preds)
 
@@ -368,7 +368,7 @@ def forecast_next_24h(model, scaler, last_24_raw):
     future_preds_scaled = []
 
     for _ in range(24):
-        next_pred = float(model(current_batch, training=False).numpy()[0, 0])
+        next_pred = float(np.asarray(model(current_batch, training=False))[0, 0])
         future_preds_scaled.append(next_pred)
         current_batch = np.append(
             current_batch[:, 1:, :],
