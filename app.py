@@ -274,25 +274,14 @@ def sanitize_keras2_config(obj):
         return [sanitize_keras2_config(item) for item in obj]
     return obj
 
-def _collect_h5_datasets(h5_group):
-    """Extracts all numpy arrays from an HDF5 group in deterministic order."""
-    arrays = []
-    for key in h5_group.keys():
-        item = h5_group[key]
-        if isinstance(item, h5py.Dataset):
-            arrays.append(item[()])
-        elif isinstance(item, h5py.Group):
-            arrays.extend(_collect_h5_datasets(item))
-    return arrays
-
 def load_compat_keras_model(keras_path):
-    """Loads a Keras 2 .keras zip archive in Keras 3 by mapping weights directly via h5py."""
+    """Loads a .keras zip archive in Keras 3 by reading only per-layer vars from model.weights.h5."""
     with zipfile.ZipFile(keras_path, "r") as zf:
         config_data = json.loads(zf.read("config.json").decode("utf-8"))
         cleaned_config = sanitize_keras2_config(config_data)
         model = model_from_json(json.dumps(cleaned_config))
 
-        # Build model weights so shapes are initialized
+        # Initialize layer weight shapes
         input_shape = model.input_shape
         if input_shape and len(input_shape) == 3:
             model(np.zeros((1, input_shape[1], input_shape[2]), dtype=np.float32))
@@ -304,24 +293,38 @@ def load_compat_keras_model(keras_path):
         with tempfile.TemporaryDirectory() as tmpdir:
             extracted_weights = zf.extract(weight_files[0], tmpdir)
             with h5py.File(extracted_weights, "r") as f:
-                layer_names = f.attrs.get("layer_names", None)
-                if layer_names is not None:
-                    # Keras 2 HDF5 layout: top-level groups listed in layer_names
-                    for raw_name in layer_names:
-                        name = raw_name.decode("utf-8") if isinstance(raw_name, bytes) else raw_name
-                        if name in f:
-                            arrays = _collect_h5_datasets(f[name])
-                            if arrays:
-                                model.get_layer(name).set_weights(arrays)
-                else:
-                    # Keras 3 HDF5 layout fallback: assign all weight arrays in order
-                    all_arrays = _collect_h5_datasets(f)
-                    idx = 0
-                    for layer in model.layers:
-                        n_weights = len(layer.get_weights())
-                        if n_weights > 0:
-                            layer.set_weights(all_arrays[idx:idx + n_weights])
-                            idx += n_weights
+                layers_root = f["layers"] if "layers" in f else f.get("model_weights", f)
+
+                for layer in model.layers:
+                    expected_weights = layer.get_weights()
+                    if not expected_weights or layer.name not in layers_root:
+                        continue
+
+                    layer_grp = layers_root[layer.name]
+                    arrays = []
+
+                    # Keras 3 format: layers/<layer_name>/vars/0, 1, 2...
+                    if "vars" in layer_grp:
+                        vars_grp = layer_grp["vars"]
+                        for k in sorted(vars_grp.keys(), key=lambda x: int(x) if x.isdigit() else x):
+                            if isinstance(vars_grp[k], h5py.Dataset):
+                                arrays.append(vars_grp[k][()])
+                    else:
+                        # Nested cell format (e.g. layers/<layer_name>/cell/vars/0, 1, 2...)
+                        def _extract_vars(grp):
+                            if "vars" in grp:
+                                v_grp = grp["vars"]
+                                for k in sorted(v_grp.keys(), key=lambda x: int(x) if x.isdigit() else x):
+                                    if isinstance(v_grp[k], h5py.Dataset):
+                                        arrays.append(v_grp[k][()])
+                            for sub_k in grp.keys():
+                                if sub_k not in ("vars", "seed_generator") and isinstance(grp[sub_k], h5py.Group):
+                                    _extract_vars(grp[sub_k])
+
+                        _extract_vars(layer_grp)
+
+                    if len(arrays) == len(expected_weights):
+                        layer.set_weights(arrays)
 
     return model
 
