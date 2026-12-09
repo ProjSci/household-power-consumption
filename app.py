@@ -13,9 +13,14 @@ try:
 except ImportError:
     TF_AVAILABLE = False
 
+try:
+    from tensorflow.keras.models import load_model
+    from tensorflow.keras.layers import LSTM, GRU
+    TF_AVAILABLE = True
+except ImportError:
+    TF_AVAILABLE = False
 
 # PAGE CONFIG
-
 
 st.set_page_config(
     page_title="Household Power Consumption Forecasting",
@@ -160,7 +165,6 @@ GRU_MODEL_PATH = "gru_power_model.keras"
 SCALER_PATH = "scaler.pkl"
 LOOKBACK = 24
 
-
 def style_dark_plot(fig, ax):
     fig.patch.set_facecolor("#111827")
     ax.set_facecolor("#1f2937")
@@ -171,7 +175,6 @@ def style_dark_plot(fig, ax):
     for spine in ax.spines.values():
         spine.set_edgecolor("#374151")
     ax.grid(True, linestyle="--", alpha=0.25, color="#9ca3af")
-
 
 @st.cache_data
 def load_and_prepare_data(file_path=DATA_PATH):
@@ -208,21 +211,31 @@ def load_and_prepare_data(file_path=DATA_PATH):
     raw_sample["Global_intensity"] = raw_sample["Global_active_power"] * 4.18
     return raw_sample, df_hourly, False
 
+class CompatLSTM(LSTM):
+    def __init__(self, *args, **kwargs):
+        kwargs.pop("time_major", None)
+        super().__init__(*args, **kwargs)
+
+class CompatGRU(GRU):
+    def __init__(self, *args, **kwargs):
+        kwargs.pop("time_major", None)
+        super().__init__(*args, **kwargs)
 
 @st.cache_resource
 def load_trained_artifacts():
     lstm_model = None
     gru_model = None
     scaler = None
+    custom_objs = {"LSTM": CompatLSTM, "GRU": CompatGRU}
+
     if TF_AVAILABLE:
         if os.path.exists(LSTM_MODEL_PATH):
-            lstm_model = load_model(LSTM_MODEL_PATH)
+            lstm_model = load_model(LSTM_MODEL_PATH, custom_objects=custom_objs, compile=False)
         if os.path.exists(GRU_MODEL_PATH):
-            gru_model = load_model(GRU_MODEL_PATH)
+            gru_model = load_model(GRU_MODEL_PATH, custom_objects=custom_objs, compile=False)
     if os.path.exists(SCALER_PATH):
         scaler = joblib.load(SCALER_PATH)
     return lstm_model, gru_model, scaler
-
 
 def create_sequences(data, lookback=LOOKBACK):
     X, y = [], []
@@ -230,7 +243,6 @@ def create_sequences(data, lookback=LOOKBACK):
         X.append(data[i - lookback:i, 0])
         y.append(data[i, 0])
     return np.array(X), np.array(y)
-
 
 def forecast_next_24h(model, scaler, last_24_raw):
     scaled_window = scaler.transform(np.array(last_24_raw).reshape(-1, 1))
@@ -251,13 +263,11 @@ def forecast_next_24h(model, scaler, last_24_raw):
     ).flatten()
     return future_preds
 
-
 def compute_metrics(y_true, y_pred):
     rmse = np.sqrt(mean_squared_error(y_true, y_pred))
     mae = mean_absolute_error(y_true, y_pred)
     mape = np.mean(np.abs((y_true - y_pred) / np.where(y_true == 0, 1e-8, y_true))) * 100
     return rmse, mae, mape
-
 
 raw_df, df_hourly, is_real_data = load_and_prepare_data()
 lstm_model, gru_model, saved_scaler = load_trained_artifacts()
