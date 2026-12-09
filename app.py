@@ -8,6 +8,8 @@ from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import mean_squared_error, mean_absolute_error
 import zipfile
 import tempfile
+import json
+from tensorflow.keras.models import model_from_json
 
 try:
     from tensorflow.keras.models import Sequential
@@ -241,7 +243,6 @@ def build_lstm_model(lookback=LOOKBACK):
         Dense(1)
     ])
 
-
 def build_gru_model(lookback=LOOKBACK):
     return Sequential([
         Input(shape=(lookback, 1)),
@@ -253,18 +254,44 @@ def build_gru_model(lookback=LOOKBACK):
         Dense(1)
     ])
 
+def sanitize_keras2_config(obj):
+    """Recursively cleans Keras 2 config keys so Keras 3 can deserialize cleanly."""
+    if isinstance(obj, dict):
+        # Convert Keras 2 batch_input_shape -> batch_shape
+        if "batch_input_shape" in obj and "batch_shape" not in obj:
+            obj["batch_shape"] = obj.pop("batch_input_shape")
+        else:
+            obj.pop("batch_input_shape", None)
 
-def load_weights_from_keras_archive(model, keras_path):
-    """Extracts model.weights.h5 from a .keras zip archive and loads weights cleanly."""
+        # Remove removed Keras 2 RNN arguments
+        obj.pop("time_major", None)
+        obj.pop("zero_output_for_mask", None)
+
+        # Simplify DTypePolicy dicts to plain string (e.g., "float32")
+        if isinstance(obj.get("dtype"), dict):
+            obj["dtype"] = obj["dtype"].get("config", {}).get("name", "float32")
+
+        return {k: sanitize_keras2_config(v) for k, v in obj.items()}
+    elif isinstance(obj, list):
+        return [sanitize_keras2_config(item) for item in obj]
+    return obj
+
+def load_compat_keras_model(keras_path):
+    """Loads a Keras 2 .keras zip archive inside Keras 3 without config/name mismatches."""
     with zipfile.ZipFile(keras_path, "r") as zf:
+        config_data = json.loads(zf.read("config.json").decode("utf-8"))
+        cleaned_config = sanitize_keras2_config(config_data)
+        model = model_from_json(json.dumps(cleaned_config))
+
         weight_files = [f for f in zf.namelist() if f.endswith(".weights.h5")]
         if not weight_files:
             raise FileNotFoundError(f"No .weights.h5 found inside {keras_path}")
-        with tempfile.TemporaryDirectory() as tmpdir:
-            extracted_path = zf.extract(weight_files[0], tmpdir)
-            model.load_weights(extracted_path)
-    return model
 
+        with tempfile.TemporaryDirectory() as tmpdir:
+            extracted_weights = zf.extract(weight_files[0], tmpdir)
+            model.load_weights(extracted_weights)
+
+    return model
 
 @st.cache_resource
 def load_trained_artifacts():
@@ -274,9 +301,9 @@ def load_trained_artifacts():
 
     if TF_AVAILABLE:
         if os.path.exists(LSTM_MODEL_PATH):
-            lstm_model = load_weights_from_keras_archive(build_lstm_model(), LSTM_MODEL_PATH)
+            lstm_model = load_compat_keras_model(LSTM_MODEL_PATH)
         if os.path.exists(GRU_MODEL_PATH):
-            gru_model = load_weights_from_keras_archive(build_gru_model(), GRU_MODEL_PATH)
+            gru_model = load_compat_keras_model(GRU_MODEL_PATH)
 
     if os.path.exists(SCALER_PATH):
         scaler = joblib.load(SCALER_PATH)
