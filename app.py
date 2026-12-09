@@ -280,7 +280,7 @@ def load_compat_keras_model(keras_path):
         config_data = json.loads(zf.read("config.json").decode("utf-8"))
         cleaned_config = sanitize_keras2_config(config_data)
         model = model_from_json(json.dumps(cleaned_config))
-        model.steps_per_execution = 1
+        model.compile(optimizer="adam", loss="mse", steps_per_execution=1)
 
         # Initialize layer weight shapes
         input_shape = model.input_shape
