@@ -480,6 +480,14 @@ if menu == "🏠 Home":
         <b>3. Model Training</b> — Trains and benchmarks <b>LSTM</b> vs <b>GRU</b> networks on RMSE, MAE, MAPE, and training convergence.<br><br>
         <b>4. Forecasting Demo</b> — Generates interactive 24-hour forecasts using LSTM, GRU, or a side-by-side comparison.
     </div>
+
+    <div class="info-card">
+        <h3>👥Project Team</h3>
+        Group 9 - LC01<br>
+        1. Samuel Christoff      - 2802403706<br>
+        2. Jovin Prasetia Willim - 2802398100<br>
+        3. Kevin Richie Jan      - 2802415763
+    </div>
     """, unsafe_allow_html=True)
 
 # STEP 1: EDA
