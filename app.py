@@ -353,19 +353,28 @@ def create_sequences(data, lookback=LOOKBACK):
         y.append(data[i, 0])
     return np.array(X), np.array(y)
 
+def run_inference(model, X, batch_size=256):
+    """Runs forward-pass inference without Keras Trainer.predict()."""
+    preds = []
+    for i in range(0, len(X), batch_size):
+        batch = tf.convert_to_tensor(X[i:i + batch_size], dtype=tf.float32)
+        out = model(batch, training=False).numpy()
+        preds.append(out)
+    return np.vstack(preds)
+
 def forecast_next_24h(model, scaler, last_24_raw):
     scaled_window = scaler.transform(np.array(last_24_raw).reshape(-1, 1))
-    current_batch = scaled_window.reshape(1, LOOKBACK, 1)
+    current_batch = scaled_window.reshape(1, LOOKBACK, 1).astype(np.float32)
     future_preds_scaled = []
 
     for _ in range(24):
-        next_pred = model.predict(current_batch, verbose=0)[0, 0]
+        next_pred = float(model(current_batch, training=False).numpy()[0, 0])
         future_preds_scaled.append(next_pred)
         current_batch = np.append(
             current_batch[:, 1:, :],
             [[[next_pred]]],
             axis=1
-        )
+        ).astype(np.float32)
 
     future_preds = scaler.inverse_transform(
         np.array(future_preds_scaled).reshape(-1, 1)
@@ -740,7 +749,7 @@ elif menu == "🌡️ Step 3: Model Training":
         y_test_inv = scaler.inverse_transform(y_test.reshape(-1, 1)).flatten()
 
         if lstm_model is not None:
-            lstm_pred_scaled = lstm_model.predict(X_test, verbose=0)
+            lstm_pred_scaled = run_inference(lstm_model, X_test)
             y_pred_lstm = scaler.inverse_transform(lstm_pred_scaled).flatten()
         else:
             np.random.seed(42)
@@ -751,7 +760,7 @@ elif menu == "🌡️ Step 3: Model Training":
             )
 
         if gru_model is not None:
-            gru_pred_scaled = gru_model.predict(X_test, verbose=0)
+            gru_pred_scaled = run_inference(gru_model, X_test)
             y_pred_gru = scaler.inverse_transform(gru_pred_scaled).flatten()
         else:
             np.random.seed(99)
