@@ -867,27 +867,103 @@ elif menu == "🌡️ Step 3: Model Training":
 
 elif menu == "⚡ Step 4: Forecasting Demo":
 
-    st.markdown('<br><div class="section-title">⚡ 24-Hour Power Consumption Forecast Demo</div>', unsafe_allow_html=True)
+    import matplotlib.dates as mdates
+
+    # Page-only width arguments: newer Streamlit uses width="stretch"/"content",
+    # older versions use use_container_width.
+    try:
+        _fc_new_width_api = tuple(int(p) for p in st.__version__.split(".")[:2]) >= (1, 50)
+    except ValueError:
+        _fc_new_width_api = False
+
+    def _fc_width(stretch):
+        if _fc_new_width_api:
+            return {"width": "stretch" if stretch else "content"}
+        return {"use_container_width": stretch}
+
+    LSTM_COLOR = "#22c55e"
+    GRU_COLOR = "#f59e0b"
+    PAST_COLOR = "#3b82f6"
 
     st.markdown("""
-    <div class="info-card">
-        Select a model (<b>LSTM</b>, <b>GRU</b>, or <b>Compare Both</b>) and provide the past <b>24 hours</b> of
-        <code>Global_active_power</code> (kW) to forecast the next <b>24 hours</b> of electricity consumption.
-    </div>
+    <style>
+    .fc-title { font-size: 32px; font-weight: bold; color: white; margin: 0 0 8px; }
+    .fc-intro { font-size: 15px; color: #d1d5db; margin: 0 0 4px; }
+    .fc-status { font-size: 13px; color: #9ca3af; margin: 0 0 16px; }
+    .fc-warn { color: #f59e0b; }
+    .fc-h2 { font-size: 20px; font-weight: bold; color: white; margin: 20px 0 10px; }
+    .fc-card { background: #1f2937; border: 1px solid #374151; border-left: 4px solid var(--fc-accent);
+               border-radius: 12px; padding: 16px 20px; margin-bottom: 8px; }
+    .fc-card-title { font-size: 16px; font-weight: bold; color: var(--fc-accent); margin-bottom: 10px; }
+    .fc-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .fc-label { font-size: 13px; color: #9ca3af; }
+    .fc-value { font-size: 24px; font-weight: bold; color: #e5e7eb; line-height: 1.3; }
+    .fc-sub { font-size: 13px; color: #9ca3af; }
+    .st-key-fc_run .stButton > button {
+        width: 100%;
+        background: #15803d;
+        background-image: none;
+        color: white;
+        border: none;
+        border-radius: 8px;
+        padding: 10px 16px;
+        font-size: 16px;
+        font-weight: 600;
+    }
+    .st-key-fc_run .stButton > button p { font-size: 16px; font-weight: 600; }
+    .st-key-fc_run .stButton > button:hover:not(:disabled) { background: #166534; background-image: none; color: white; }
+    .st-key-fc_run .stButton > button:disabled { opacity: 0.4; cursor: not-allowed; color: white; }
+    </style>
     """, unsafe_allow_html=True)
 
-    col_sel1, col_sel2 = st.columns(2)
+    # Header, intro and status
+    st.markdown('<div class="fc-title">24-Hour Forecast</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="fc-intro">Pick a model and an input window, then forecast the next 24 hours of '
+        'household power use (Global_active_power, in kW).</div>',
+        unsafe_allow_html=True
+    )
+
+    def _fc_model_state(model):
+        return "trained model" if model is not None else '<span class="fc-warn">fallback</span>'
+
+    _fc_sep = "&nbsp;&nbsp;·&nbsp;&nbsp;"
+    st.markdown(
+        '<div class="fc-status">'
+        f"Data: {'full dataset' if is_real_data else 'demo sample'}{_fc_sep}"
+        f"LSTM: {_fc_model_state(lstm_model)}{_fc_sep}"
+        f"GRU: {_fc_model_state(gru_model)}{_fc_sep}"
+        f"Lookback: {LOOKBACK} h"
+        "</div>",
+        unsafe_allow_html=True
+    )
+
+    # Controls
+    MODEL_LABELS = {
+        "Compare Both (LSTM vs GRU)": "LSTM and GRU",
+        "LSTM": "LSTM",
+        "GRU": "GRU",
+    }
+    INPUT_LABELS = {
+        "Use Latest Window from Dataset": "Latest 24 hours",
+        "Select Historical Window from Test Set": "Pick from test set",
+        "Enter Custom 24-Hour Values (CSV)": "Type my own values",
+    }
+
+    col_sel1, col_sel2, col_run = st.columns([2, 2, 1], vertical_alignment="bottom")
 
     with col_sel1:
         selected_model_choice = st.selectbox(
-            "Select Forecasting Model:",
-            ["Compare Both (LSTM vs GRU)", "LSTM", "GRU"]
+            "Model",
+            ["Compare Both (LSTM vs GRU)", "LSTM", "GRU"],
+            format_func=lambda v: MODEL_LABELS[v]
         )
 
     with col_sel2:
         input_mode = st.selectbox(
-            "Choose Input Source for Last 24 Hours:",
-            ["Use Latest Window from Dataset", "Select Historical Window from Test Set", "Enter Custom 24-Hour Values (CSV)"]
+            "Input window",
+            ["Use Latest Window from Dataset", "Select Historical Window from Test Set", "Enter Custom 24-Hour Values (CSV)"],
+            format_func=lambda v: INPUT_LABELS[v]
         )
 
     last_24_values = None
@@ -896,12 +972,13 @@ elif menu == "⚡ Step 4: Forecasting Demo":
     if input_mode == "Use Latest Window from Dataset":
         last_24_values = df_hourly["Global_active_power"].values[-LOOKBACK:]
         start_timestamp = df_hourly.index[-1]
+        st.caption(f"Input window ends at {start_timestamp:%b %d, %H:%M}.")
 
     elif input_mode == "Select Historical Window from Test Set":
         split_idx = int(len(df_hourly) * 0.8)
         test_series = df_hourly.iloc[split_idx:]
         offset = st.slider(
-            "Select Start Hour Offset in Test Set",
+            "Start hour in the test set",
             0,
             max(0, len(test_series) - LOOKBACK - 1),
             0
@@ -909,16 +986,24 @@ elif menu == "⚡ Step 4: Forecasting Demo":
         window_slice = test_series.iloc[offset:offset + LOOKBACK]
         last_24_values = window_slice["Global_active_power"].values
         start_timestamp = window_slice.index[-1]
+        st.caption(
+            f"Input window: {window_slice.index[0]:%b %d, %H:%M} to {window_slice.index[-1]:%b %d, %H:%M}"
+        )
 
     else:
         default_str = ", ".join([f"{v:.2f}" for v in df_hourly["Global_active_power"].values[-LOOKBACK:]])
         custom_text = st.text_area(
-            "Enter 24 comma-separated hourly kW values:",
+            "24 hourly values in kW, separated by commas",
             value=default_str,
-            height=100
+            height=80
         )
         try:
             parsed = [float(x.strip()) for x in custom_text.split(",") if x.strip() != ""]
+            count_color = "#9ca3af" if len(parsed) == LOOKBACK else "#ef4444"
+            st.caption(
+                f'<span style="color:{count_color}">{len(parsed)} of {LOOKBACK} values</span>',
+                unsafe_allow_html=True
+            )
             if len(parsed) == LOOKBACK:
                 last_24_values = np.array(parsed)
             else:
@@ -929,14 +1014,22 @@ elif menu == "⚡ Step 4: Forecasting Demo":
     if "forecast_ready" not in st.session_state:
         st.session_state["forecast_ready"] = False
 
-    if st.button("Generate 24-Hour Forecast"):
-        st.session_state["forecast_ready"] = True
+    with col_run:
+        with st.container(key="fc_run"):
+            if st.button(
+                "Forecast 24 h",
+                type="primary",
+                disabled=last_24_values is None or len(last_24_values) != LOOKBACK,
+                **_fc_width(True)
+            ):
+                st.session_state["forecast_ready"] = True
 
     if st.session_state["forecast_ready"]:
+        st.caption("Results update automatically when you change the inputs.")
         if last_24_values is None or len(last_24_values) != LOOKBACK:
             st.warning("Please provide a valid 24-hour input window first.")
         else:
-            with st.spinner("Running 24-hour recursive forecast for LSTM & GRU..."):
+            with st.spinner("Forecasting the next 24 hours..."):
                 split_idx = int(len(df_hourly) * 0.8)
                 scaler = saved_scaler if saved_scaler is not None else MinMaxScaler().fit(
                     df_hourly[["Global_active_power"]].iloc[:split_idx].values
@@ -970,55 +1063,105 @@ elif menu == "⚡ Step 4: Forecasting Demo":
                 freq="1h"
             )
 
-            st.write("")
-            st.subheader("Forecast Summary")
+            show_lstm = selected_model_choice in ["LSTM", "Compare Both (LSTM vs GRU)"]
+            show_gru = selected_model_choice in ["GRU", "Compare Both (LSTM vs GRU)"]
 
-            if selected_model_choice in ["LSTM", "Compare Both (LSTM vs GRU)"]:
-                st.markdown(f"""
-                <div class="result-box">
-                    🟢 LSTM 24h Forecast — Avg: {np.mean(forecast_lstm):.2f} kW &nbsp;|&nbsp; Peak: {np.max(forecast_lstm):.2f} kW ({forecast_index[np.argmax(forecast_lstm)].strftime("%H:%M")}) &nbsp;|&nbsp; Total: {np.sum(forecast_lstm):.2f} kWh
-                </div>
-                """, unsafe_allow_html=True)
+            # Summary cards
+            st.markdown('<div class="fc-h2">Summary</div>', unsafe_allow_html=True)
 
-            if selected_model_choice in ["GRU", "Compare Both (LSTM vs GRU)"]:
-                st.markdown(f"""
-                <div class="result-box-gru">
-                    🟠 GRU 24h Forecast — Avg: {np.mean(forecast_gru):.2f} kW &nbsp;|&nbsp; Peak: {np.max(forecast_gru):.2f} kW ({forecast_index[np.argmax(forecast_gru)].strftime("%H:%M")}) &nbsp;|&nbsp; Total: {np.sum(forecast_gru):.2f} kWh
-                </div>
-                """, unsafe_allow_html=True)
+            shown = []
+            if show_lstm:
+                shown.append(("LSTM", forecast_lstm, LSTM_COLOR, lstm_model is None))
+            if show_gru:
+                shown.append(("GRU", forecast_gru, GRU_COLOR, gru_model is None))
 
-            st.write("")
+            card_cols = st.columns(len(shown))
+            for card_col, (name, f, color, is_fallback) in zip(card_cols, shown):
+                fallback_html = ' <span class="fc-warn">(fallback)</span>' if is_fallback else ""
+                card_html = (
+                    f'<div class="fc-card" style="--fc-accent:{color}">'
+                    f'<div class="fc-card-title">{name}{fallback_html}</div>'
+                    '<div class="fc-stats">'
+                    f'<div><div class="fc-label">Average</div><div class="fc-value">{np.mean(f):.2f} kW</div></div>'
+                    f'<div><div class="fc-label">Peak</div><div class="fc-value">{np.max(f):.2f} kW</div>'
+                    f'<div class="fc-sub">at {forecast_index[np.argmax(f)]:%H:%M}</div></div>'
+                    f'<div><div class="fc-label">Total energy</div><div class="fc-value">{np.sum(f):.2f} kWh</div></div>'
+                    '</div></div>'
+                )
+                with card_col:
+                    st.markdown(card_html, unsafe_allow_html=True)
+
+            context_text = f"Past 24 h average: {np.mean(last_24_values):.2f} kW."
+            if selected_model_choice == "Compare Both (LSTM vs GRU)":
+                diff = np.sum(forecast_lstm) - np.sum(forecast_gru)
+                higher, lower = ("LSTM", "GRU") if diff >= 0 else ("GRU", "LSTM")
+                context_text += f" Over 24 h, {higher} predicts {abs(diff):.2f} kWh more than {lower}."
+            st.caption(context_text)
 
             # Plot Input + Forecast(s)
-            fig, ax = plt.subplots(figsize=(10, 4))
-            ax.plot(history_index, last_24_values, marker="o", color="#3b82f6", label="Input Window (Past 24 Hours)")
-
-            if selected_model_choice in ["LSTM", "Compare Both (LSTM vs GRU)"]:
-                ax.plot(forecast_index, forecast_lstm, marker="o", linestyle="--", color="#22c55e", label="LSTM Forecast (Next 24 Hours)")
-
-            if selected_model_choice in ["GRU", "Compare Both (LSTM vs GRU)"]:
-                ax.plot(forecast_index, forecast_gru, marker="s", linestyle=":", color="#f59e0b", label="GRU Forecast (Next 24 Hours)")
-
-            ax.axvline(start_timestamp, color="#9ca3af", linestyle="--", linewidth=1.2, label="Forecast Start")
-            ax.set_title(f"Next 24 Hours Global Active Power Forecast ({selected_model_choice})")
-            ax.set_xlabel("Timestamp")
-            ax.set_ylabel("Global Active Power (kW)")
-            ax.legend()
-            plt.xticks(rotation=25)
+            fig, ax = plt.subplots(figsize=(10, 3.6))
             style_dark_plot(fig, ax)
-            st.pyplot(fig)
+            fig.patch.set_facecolor("#1f2937")
+            ax.tick_params(labelsize=9, labelcolor="#9ca3af")
 
-            # Hourly Breakdown Table
-            st.subheader("📋 Hourly Forecast Breakdown")
-            table_data = {
-                "Forecast Hour": [f"+{i}h" for i in range(1, 25)],
-                "Timestamp": forecast_index.strftime("%Y-%m-%d %H:%M"),
-            }
-            if selected_model_choice in ["LSTM", "Compare Both (LSTM vs GRU)"]:
-                table_data["LSTM Predicted (kW)"] = np.round(forecast_lstm, 4)
-            if selected_model_choice in ["GRU", "Compare Both (LSTM vs GRU)"]:
-                table_data["GRU Predicted (kW)"] = np.round(forecast_gru, 4)
-            if selected_model_choice == "Compare Both (LSTM vs GRU)":
-                table_data["Diff |LSTM - GRU| (kW)"] = np.round(np.abs(forecast_lstm - forecast_gru), 4)
+            ax.axvspan(start_timestamp, forecast_index[-1], color="#ffffff", alpha=0.03)
+            ax.axvline(start_timestamp, color="#9ca3af", linestyle="--", linewidth=1)
+            ax.text(start_timestamp, 1.01, "Now", transform=ax.get_xaxis_transform(),
+                    fontsize=9, color="#9ca3af", ha="center")
 
-            st.dataframe(pd.DataFrame(table_data), use_container_width=True)
+            ax.plot(history_index, last_24_values, marker="o", markersize=3, linewidth=1.8,
+                    color=PAST_COLOR, label="Past 24 h")
+
+            joined_index = [start_timestamp] + list(forecast_index)
+            if show_lstm:
+                ax.plot(joined_index, [last_24_values[-1]] + list(forecast_lstm), marker="o", markersize=3,
+                        linewidth=1.8, linestyle="--", color=LSTM_COLOR, label="LSTM forecast")
+            if show_gru:
+                ax.plot(joined_index, [last_24_values[-1]] + list(forecast_gru), marker="s", markersize=3,
+                        linewidth=1.8, linestyle=":", color=GRU_COLOR, label="GRU forecast")
+
+            ax.set_title("Past 24 hours and next 24 hours", fontsize=11, color="white", loc="left")
+            ax.set_ylabel("Power (kW)", fontsize=10, color="white")
+            ax.xaxis.set_major_locator(mdates.HourLocator(byhour=[0, 6, 12, 18]))
+            ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d\n%H:%M"))
+            ax.tick_params(axis="x", rotation=0)
+            ax.set_ylim(bottom=0)
+            ax.legend(loc="lower right", bbox_to_anchor=(1, 1.02), ncol=3,
+                      frameon=False, fontsize=9, labelcolor="#e5e7eb")
+
+            st.pyplot(fig, **_fc_width(False))
+            plt.close(fig)
+
+            # Hourly table
+            with st.expander("Hourly values (24 rows)", expanded=False):
+                table_data = {
+                    "Hour": [f"+{i}h" for i in range(1, 25)],
+                    "Time": forecast_index,
+                }
+                if show_lstm:
+                    table_data["LSTM (kW)"] = forecast_lstm
+                if show_gru:
+                    table_data["GRU (kW)"] = forecast_gru
+                if selected_model_choice == "Compare Both (LSTM vs GRU)":
+                    table_data["Difference (kW)"] = np.abs(forecast_lstm - forecast_gru)
+
+                table_df = pd.DataFrame(table_data)
+                column_config = {
+                    "Time": st.column_config.DatetimeColumn(format="MMM D, HH:mm"),
+                    "LSTM (kW)": st.column_config.NumberColumn(format="%.3f"),
+                    "GRU (kW)": st.column_config.NumberColumn(format="%.3f"),
+                    "Difference (kW)": st.column_config.NumberColumn(format="%.3f"),
+                }
+                st.dataframe(
+                    table_df,
+                    hide_index=True,
+                    height=36 * 25 + 3,
+                    column_config={k: v for k, v in column_config.items() if k in table_df.columns},
+                    **_fc_width(True)
+                )
+                st.download_button(
+                    "Download CSV",
+                    table_df.to_csv(index=False),
+                    file_name="forecast_24h.csv",
+                    mime="text/csv"
+                )
